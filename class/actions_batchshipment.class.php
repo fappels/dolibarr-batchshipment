@@ -214,7 +214,11 @@ class ActionsBatchShipment extends CommonHookActions
 							}
 							if ($result < 0) break;
 							if ($addedToMastershipment) {
-								$order->array_options['options_batchshipment_mastershipment'] = $mastershipment->id;
+								$orderMasterIds = !empty($order->array_options['options_batchshipment_mastershipment']) ? explode(',', $order->array_options['options_batchshipment_mastershipment']) : array();
+								if (!in_array((string) $mastershipment->id, $orderMasterIds)) {
+									$orderMasterIds[] = $mastershipment->id;
+								}
+								$order->array_options['options_batchshipment_mastershipment'] = implode(',', $orderMasterIds);
 								$order->insertExtraFields();
 								setEventMessages($langs->trans('AddedToMasterShipment', $order->ref), null, 'mesgs');
 							} else {
@@ -301,7 +305,11 @@ class ActionsBatchShipment extends CommonHookActions
 								}
 								if ($result < 0) break;
 								if ($addedToMastershipment) {
-									$order->array_options['options_batchshipment_mastershipment'] = $mastershipment->id;
+									$orderMasterIds = !empty($order->array_options['options_batchshipment_mastershipment']) ? explode(',', $order->array_options['options_batchshipment_mastershipment']) : array();
+									if (!in_array((string) $mastershipment->id, $orderMasterIds)) {
+										$orderMasterIds[] = $mastershipment->id;
+									}
+									$order->array_options['options_batchshipment_mastershipment'] = implode(',', $orderMasterIds);
 									$order->insertExtraFields();
 									setEventMessages($langs->trans('AddedToMasterShipment', $order->ref), null, 'mesgs');
 								} else {

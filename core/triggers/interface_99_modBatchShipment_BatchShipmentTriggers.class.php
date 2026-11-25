@@ -136,15 +136,15 @@ class InterfaceBatchShipmentTriggers extends DolibarrTriggers
 
 			// Sales orders
 			case 'ORDER_CREATE':
-				$object->array_options['options_batchshipment_mastershipment'] = 0;
+				$object->array_options['options_batchshipment_mastershipment'] = '';
 				$object->insertExtraFields();
 				break;
 			case 'ORDER_MODIFY':
 			//case 'ORDER_VALIDATE':
 			case 'ORDER_DELETE':
 			case 'ORDER_CANCEL':
-				$mastershipmentIdString = $object->array_options['options_mastershipment'];
-				$mastershipmentIdArray = explode(',', $mastershipmentIdString);
+				$mastershipmentIdString = !empty($object->array_options['options_batchshipment_mastershipment']) ? $object->array_options['options_batchshipment_mastershipment'] : '';
+				$mastershipmentIdArray = array_filter(explode(',', $mastershipmentIdString), 'strlen');
 				foreach ($mastershipmentIdArray as $mastershipmentId) {
 					// delete lines on mastershipment
 					if ($mastershipmentId > 0) {
@@ -162,7 +162,9 @@ class InterfaceBatchShipmentTriggers extends DolibarrTriggers
 									break;
 								}
 							} elseif ($action != 'ORDER_DELETE') {
-								$object->array_options['options_mastershipment'] = 0;
+								// remove only this mastershipment id from the comma separated list
+								$remainingIds = array_diff(explode(',', (string) $object->array_options['options_batchshipment_mastershipment']), array((string) $mastershipmentId));
+								$object->array_options['options_batchshipment_mastershipment'] = implode(',', $remainingIds);
 								$object->insertExtraFields();
 								setEventMessages($langs->trans('OrderRemovedFromMasterShipment', $mastershipment->label), null, 'warnings');
 							}
@@ -181,8 +183,8 @@ class InterfaceBatchShipmentTriggers extends DolibarrTriggers
 				$buttonConfirm = GETPOST('confirm');
 				if ($buttonAction == 'confirm_shipped' && $buttonConfirm == 'yes') {
 					$can_close = true;
-					$mastershipmentIdString = $object->array_options['options_batchshipmentmastershipment'];
-					$mastershipmentIdArray = explode(',', $mastershipmentIdString);
+					$mastershipmentIdString = !empty($object->array_options['options_batchshipment_mastershipment']) ? $object->array_options['options_batchshipment_mastershipment'] : '';
+					$mastershipmentIdArray = array_filter(explode(',', $mastershipmentIdString), 'strlen');
 					foreach ($mastershipmentIdArray as $mastershipmentId) {
 						// delete lines on mastershipment
 						if ($mastershipmentId > 0) {
