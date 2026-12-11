@@ -63,7 +63,7 @@ class MasterShipment extends CommonObject
 	/**
 	 * @var int<0,1>	Does object support extrafields ? 0=No, 1=Yes
 	 */
-	public $isextrafieldmanaged = 0;
+	public $isextrafieldmanaged = 1;
 
 	/**
 	 * @var int<0,1>|string|null  	Does this object support multicompany module ?
