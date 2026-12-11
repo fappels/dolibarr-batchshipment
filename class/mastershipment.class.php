@@ -978,9 +978,9 @@ class MasterShipment extends CommonObject
 			}
 		}
 
-		// Set new ref and current status
+		// Set current status
 		if (!$error) {
-			$this->status = $newStatus;
+			$this->status = self::STATUS_PICKED;
 		}
 
 		if (!$error) {
