@@ -51,12 +51,20 @@ if (empty($forceall)) $forceall = 0;
 $disablemove = 1; // TODO debug line move
 
 $stockObject = $stockObjects[$line->id];
+$product = null;
+$isStockManaged = false;
 if ($line->fk_product > 0) {
+	$product = new Product($object->db);
+	$product->fetch($line->fk_product);
+	$isStockManaged = $product->isStockManaged();
+
 	// inputs to store changed warehouse
 	print '<input type="hidden" name="changedline" value="">';
 	print '<input type="hidden" name="changedwarehouse" value="">';
 }
-if (GETPOST('fk_entrepot', 'array')) {
+if (!$isStockManaged) {
+	$line->fk_entrepot = null;
+} elseif (GETPOST('fk_entrepot', 'array')) {
 	$fk_entrepotArray = GETPOST('fk_entrepot', 'array');
 	$line->fk_entrepot = $fk_entrepotArray[$i + 1];
 } elseif ($line->fk_entrepot) {
@@ -92,8 +100,6 @@ print '<td class="linecol maxwidth200">';
 if ($line->fk_product > 0) {
 	print $objectline->showOutputField($objectline->fields['fk_product'], 'fk_product', $line->fk_product);
 	// label
-	$product = new Product($object->db);
-	$product->fetch($line->fk_product);
 	print ' - '.$product->label;
 } else {
 	if ($orderLine->id > 0) {
@@ -275,7 +281,7 @@ if ($object->status >= MasterShipment::STATUS_PICKED) {
 	}
 	print '<td class="linecol">';
 
-	if ($line->fk_product > 0) {
+	if ($line->fk_product > 0 && $isStockManaged) {
 		if ($line->status == MasterShipmentLine::STATUS_DRAFT) {
 			print $formproduct->selectWarehouses($line->fk_entrepot, 'fk_entrepot['.($i + 1).']', '', 0, 0, $line->fk_product, '', 1, 0, array(), 'minwidth200 change-warehouse');
 		} else {
