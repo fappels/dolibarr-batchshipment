@@ -2849,6 +2849,16 @@ class MasterShipmentLine extends CommonObjectLine
 			} else {
 				$this->status = self::STATUS_GROUPED;
 			}
+		} elseif ($this->fk_product > 0 && $this->fk_productbatch > 0) {
+			// keep lot in line with batch stock, group() sets the grouped status before calling update()
+			dol_include_once('/product/stock/class/productbatch.class.php');
+			dol_include_once('/product/stock/class/productlot.class.php');
+			$productBatch = new Productbatch($this->db);
+			$productBatch->fetch($this->fk_productbatch);
+			$productLot = new Productlot($this->db);
+			if ($productBatch->id > 0 && $productLot->fetch(0, $this->fk_product, $productBatch->batch) > 0) {
+				$this->fk_productlot = $productLot->id;
+			}
 		}
 		return $this->updateCommon($user, $notrigger);
 	}
