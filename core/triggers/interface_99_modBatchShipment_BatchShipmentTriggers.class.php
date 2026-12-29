@@ -366,7 +366,12 @@ class InterfaceBatchShipmentTriggers extends DolibarrTriggers
 			//case 'SHIPPING_BILLED':
 			//case 'SHIPPING_CLOSED':
 			//case 'SHIPPING_REOPEN':
+			case 'SHIPPING_CANCEL':
+				return $this->unlinkKitChildLines($object);
 			case 'SHIPPING_DELETE':
+				if ($this->unlinkKitChildLines($object) < 0) {
+					return -1;
+				}
 				// set mastershipment lines qty loaded 0 and status back to picked
 				$mastershipmentLine = new MasterShipmentLine($this->db);
 				$result = $mastershipmentLine->fetchAll('', '', 0, 0, 'fk_expedition:=:' . $object->id);
@@ -411,6 +416,48 @@ class InterfaceBatchShipmentTriggers extends DolibarrTriggers
 			default:
 				dol_syslog("Trigger '".$this->name."' for action '".$action."' launched by ".__FILE__.". id=".$object->id);
 				break;
+		}
+
+		return 0;
+	}
+	/**
+	 * Core does not restore stock of a kit child line when incdec is not set on cancel and delete of a shipment.
+	 * The triggers run before core reads the lines, so unlink these lines from the kit line: core then restores
+	 * their stock as for a normal line, and deletes them with the other lines.
+	 *
+	 * @param	Expedition	$shipment	Shipment being canceled or deleted
+	 * @return	int						<0 if KO, 0 if OK
+	 */
+	private function unlinkKitChildLines($shipment)
+	{
+		if ((int) DOL_VERSION < 22) {
+			return 0; // no shipment child lines
+		}
+
+		$sql = "SELECT ed.rowid FROM ".$this->db->prefix()."expeditiondet as ed";
+		$sql .= " INNER JOIN ".$this->db->prefix()."expeditiondet as edp ON edp.rowid = ed.fk_parent";
+		$sql .= " INNER JOIN ".$this->db->prefix()."product_association as pa ON pa.fk_product_pere = edp.fk_product AND pa.fk_product_fils = ed.fk_product";
+		$sql .= " WHERE ed.fk_expedition = ".((int) $shipment->id);
+		$sql .= " AND pa.incdec = 0 AND ed.fk_entrepot > 0";
+
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			$this->errors[] = $this->db->lasterror();
+			return -1;
+		}
+		$lineIds = array();
+		while ($obj = $this->db->fetch_object($resql)) {
+			$lineIds[] = (int) $obj->rowid;
+		}
+		if (empty($lineIds)) {
+			return 0;
+		}
+
+		$sql = "UPDATE ".$this->db->prefix()."expeditiondet SET fk_parent = NULL";
+		$sql .= " WHERE rowid IN (".$this->db->sanitize(implode(',', $lineIds)).")";
+		if (!$this->db->query($sql)) {
+			$this->errors[] = $this->db->lasterror();
+			return -1;
 		}
 
 		return 0;

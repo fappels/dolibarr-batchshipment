@@ -520,6 +520,82 @@ class MasterShipment extends CommonObject
 	}
 
 		/**
+	 * Get the childs of a kit, with quantity for one kit
+	 *
+	 * @param	int		$productId		Id of kit product
+	 * @param	string	$type			'moved': stock moved with the parent, 'notmoved': not moved with the parent, 'leaves': childs which are not a kit
+	 * @return	array<int,array{qty:float,incdec:bool}>	Components indexed by product id
+	 */
+	public function getKitComponents($productId, $type)
+	{
+		$components = array();
+		$product = new Product($this->db);
+		if ($product->fetch($productId) <= 0) {
+			return $components;
+		}
+		$product->get_sousproduits_arbo();
+		$tree = $product->get_arbo_each_prod(1);
+		foreach ($tree as $index => $child) {
+			$level = (int) $child['level'];
+			$isMoved = !empty($child['incdec']); // moved by the stock movement of its direct parent
+			$isKit = isset($tree[$index + 1]) && (int) $tree[$index + 1]['level'] > $level;
+			if (($type == 'moved' && !$isMoved) || ($type == 'notmoved' && $isMoved) || ($type == 'leaves' && $isKit)) {
+				continue;
+			}
+			$childId = (int) $child['id'];
+			if (!isset($components[$childId])) {
+				$components[$childId] = array('qty' => 0, 'incdec' => false);
+			}
+			$components[$childId]['qty'] += (float) $child['nb_total'];
+			$components[$childId]['incdec'] = $components[$childId]['incdec'] || !empty($child['incdec']);
+		}
+
+		return $components;
+	}
+
+	/**
+	 * Get the quantity, in order line units, of the lines of one order line
+	 *
+	 * @param	MasterShipmentLine[]	$lines				Lines of one order line
+	 * @param	int						$parentProductId	Product id of the order line
+	 * @param	string					$qtyfield			Line quantity field
+	 * @param	bool					$complete			true: count only complete kits, false: count started kits
+	 * @return	float
+	 */
+	public function getKitQtyFromLines($lines, $parentProductId, $qtyfield = 'qty', $complete = false)
+	{
+		$parentQty = 0;
+		$hasParent = false;
+		$componentQtys = array();
+		foreach ($lines as $line) {
+			if ((int) $line->fk_product == (int) $parentProductId) {
+				$hasParent = true;
+				$parentQty += (float) $line->$qtyfield;
+			} else {
+				if (!isset($componentQtys[$line->fk_product])) {
+					$componentQtys[$line->fk_product] = 0;
+				}
+				$componentQtys[$line->fk_product] += (float) $line->$qtyfield;
+			}
+		}
+		if ($hasParent || empty($componentQtys)) {
+			return $parentQty;
+		}
+
+		$kitQtys = array();
+		foreach ($this->getKitComponents($parentProductId, 'leaves') as $componentId => $component) {
+			if ($component['qty'] > 0) {
+				$kitQtys[] = (isset($componentQtys[$componentId]) ? $componentQtys[$componentId] : 0) / $component['qty'];
+			}
+		}
+		if (empty($kitQtys)) {
+			return 0;
+		}
+
+		return (float) price2num($complete ? min($kitQtys) : max($kitQtys), 'MS');
+	}
+
+	/**
 	 * update line mastershipment
 	 *
 	 * @param user		$user				User that do the action
@@ -1072,6 +1148,72 @@ class MasterShipment extends CommonObject
 	}
 
 	/**
+	 * Link the lines which are not in a shipment to the current lot stock row, warn when the lot is not found
+	 *
+	 * @param	User	$user	User
+	 * @return	int				<0 if KO, >0 if OK
+	 */
+	private function refreshProductBatches($user)
+	{
+		global $langs;
+
+		foreach ($this->lines as $line) {
+			if ($line->fk_productbatch <= 0 || $line->fk_entrepot <= 0 || $line->fk_expedition > 0) {
+				continue;
+			}
+			$oldProductBatchId = $line->fk_productbatch;
+			$result = $this->refreshProductBatch($line);
+			if ($result > 0 && $line->fk_productbatch != $oldProductBatchId) {
+				$result = $line->update($user);
+			} elseif ($result == 0) {
+				$product = new Product($this->db);
+				$product->fetch($line->fk_product);
+				setEventMessages($langs->trans('LotNotFoundInWarehouse', $product->ref), null, 'warnings');
+				continue;
+			}
+			if ($result < 0) {
+				$this->errors[] = $line->error ? $line->error : $this->error;
+				return -1;
+			}
+		}
+
+		return 1;
+	}
+
+	/**
+	 * A lot stock row is removed when its stock reaches 0 and gets a new id when stock comes back
+	 * (e.g. shipment deleted), so find it again from the lot and warehouse of the line
+	 *
+	 * @param	MasterShipmentLine	$line	Line, fk_productbatch is updated
+	 * @return	int							<0 if KO, 0 if no stock row found, >0 if OK
+	 */
+	private function refreshProductBatch($line)
+	{
+		$sql = "SELECT pb.rowid FROM ".$this->db->prefix()."product_batch as pb";
+		$sql .= " INNER JOIN ".$this->db->prefix()."product_stock as ps ON ps.rowid = pb.fk_product_stock";
+		$sql .= " WHERE ps.fk_product = ".((int) $line->fk_product);
+		$sql .= " AND ps.fk_entrepot = ".((int) $line->fk_entrepot);
+		// the current row if it still exists, else the row of the same lot
+		$sql .= " AND (pb.rowid = ".((int) $line->fk_productbatch);
+		$sql .= " OR pb.batch IN (SELECT pl.batch FROM ".$this->db->prefix()."product_lot as pl";
+		$sql .= " WHERE pl.rowid = ".((int) $line->fk_productlot)." AND pl.fk_product = ".((int) $line->fk_product)."))";
+		$sql .= " ORDER BY CASE WHEN pb.rowid = ".((int) $line->fk_productbatch)." THEN 0 ELSE 1 END";
+
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		$obj = $this->db->fetch_object($resql);
+		if (!$obj) {
+			return 0;
+		}
+		$line->fk_productbatch = $obj->rowid;
+
+		return 1;
+	}
+
+	/**
 	 *	Create (and validate) a shipment per order from the master shipment lines, and link
 	 *	each master shipment line to its resulting shipment line.
 	 *	Requires $this->lines to be loaded.
@@ -1083,7 +1225,7 @@ class MasterShipment extends CommonObject
 	 */
 	public function createShipments($user, $notrigger = 0, $qtyfield = 'qty_load')
 	{
-		global $conf;
+		global $conf, $langs;
 
 		$error = 0;
 
@@ -1091,8 +1233,43 @@ class MasterShipment extends CommonObject
 		$shipment = array();
 		$order = array();
 		$shipmentLineIds = array();
-		// create shipments
+		// get the order line product and the lines per order line, to handle kits
+		$orderProductIds = array();
+		$orderLineLines = array();
+		$hasParentLine = array();
+		$kitParentLineIds = array();
+		$kitComponents = array();
+		$parentLines = array();
+		$childLines = array();
 		foreach ($this->lines as $line) {
+			$orderLineId = (int) $line->fk_commande_line;
+			if (!isset($orderProductIds[$orderLineId])) {
+				$orderLine = new OrderLine($this->db);
+				$orderLine->fetch($orderLineId);
+				$orderProductIds[$orderLineId] = (int) $orderLine->fk_product;
+			}
+			$orderLineLines[$orderLineId][] = $line;
+			if ((int) $line->fk_product == $orderProductIds[$orderLineId]) {
+				$hasParentLine[$orderLineId] = true;
+				$parentLines[] = $line;
+			} else {
+				$childLines[] = $line;
+			}
+		}
+		// check all lots before creating any shipment
+		if (!empty($conf->productbatch->enabled)) {
+			foreach ($this->lines as $line) {
+				if ($line->fk_productbatch > 0 && $line->fk_entrepot > 0 && $this->refreshProductBatch($line) <= 0) {
+					$product = new Product($this->db);
+					$product->fetch($line->fk_product);
+					$this->error = $langs->trans('LotNotFoundInWarehouse', $product->ref);
+					$this->errors[] = $this->error;
+					return -1;
+				}
+			}
+		}
+		// create shipments
+		foreach (array_merge($parentLines, $childLines) as $line) {
 			/** @var MasterShipmentLine $line */
 			$toWarehouse = $line->fk_entrepot;
 			$qtyToShip = $qtyfield == 'qty_pick' ? $line->qty_pick : $line->qty_load;
@@ -1124,7 +1301,50 @@ class MasterShipment extends CommonObject
 				}
 			}
 			if (!$error) {
-				$shipmentLineId = $shipment[$line->fk_commande]->create_line($toWarehouse, $line->fk_commande_line,  $qtyToShip);
+				$orderLineId = (int) $line->fk_commande_line;
+				$parentProductId = $orderProductIds[$orderLineId];
+				if ($parentProductId > 0 && (int) $line->fk_product != $parentProductId) {
+					// Kit child
+					$withParent = !empty($hasParentLine[$orderLineId]);
+					if ((int) DOL_VERSION < 22) {
+						if ($withParent) {
+							continue; // no shipment child lines before v22
+						}
+						// the parent line is needed
+						$this->error = $langs->trans('KitParentLineMissing');
+						$this->errors[] = $this->error;
+						$error++;
+						continue;
+					}
+					if (!$withParent && !isset($kitParentLineIds[$orderLineId])) {
+						$kitQty = $this->getKitQtyFromLines($orderLineLines[$orderLineId], $parentProductId, $qtyfield, true);
+						$kitParentLineIds[$orderLineId] = $shipment[$line->fk_commande]->create_line(0, $orderLineId, $kitQty, 0, array(), 0, $parentProductId);
+					}
+					if ($kitParentLineIds[$orderLineId] <= 0) {
+						$this->error = $shipment[$line->fk_commande]->error;
+						$error++;
+						continue;
+					}
+					if (!isset($kitComponents[$orderLineId])) {
+						$kitComponents[$orderLineId] = $this->getKitComponents($parentProductId, $withParent ? 'notmoved' : 'leaves');
+					}
+					if ($withParent) {
+						// childs moved with the parent must not get their own line, it would move stock twice
+						if (!isset($kitComponents[$orderLineId][$line->fk_product])) {
+							continue;
+						}
+					} elseif (isset($kitComponents[$orderLineId][$line->fk_product]) && !$kitComponents[$orderLineId][$line->fk_product]['incdec']) {
+						// no stock movement for this child
+						$toWarehouse = 0;
+						$qtyToShip = 0;
+					}
+					$shipmentLineId = $shipment[$line->fk_commande]->create_line($toWarehouse, 0, $qtyToShip, 0, array(), $kitParentLineIds[$orderLineId], $line->fk_product);
+				} else {
+					$shipmentLineId = $shipment[$line->fk_commande]->create_line($toWarehouse, $line->fk_commande_line,  $qtyToShip);
+					if (!isset($kitParentLineIds[$orderLineId])) {
+						$kitParentLineIds[$orderLineId] = $shipmentLineId;
+					}
+				}
 				if ($shipmentLineId <= 0) {
 					if ($shipmentLineId == 0) {
 						$this->error = 'Shipment line not created';
@@ -1135,7 +1355,7 @@ class MasterShipment extends CommonObject
 				} else {
 					$shipmentLineIds[$line->id] = $shipmentLineId;
 				}
-				if (!empty($conf->productbatch->enabled) && $line->fk_productbatch > 0) {
+				if (!empty($conf->productbatch->enabled) && $line->fk_productbatch > 0 && $toWarehouse > 0) {
 					dol_include_once('/expedition/class/expeditionlinebatch.class.php');
 					dol_include_once('/product/stock/class/productbatch.class.php');
 					dol_include_once('/product/stock/class/productlot.class.php');
@@ -1176,7 +1396,7 @@ class MasterShipment extends CommonObject
 					}
 				}
 				$line->fk_expedition = $shipment[$line->fk_commande]->id;
-				$line->fk_expedition_line = $shipmentLineIds[$line->id];
+				$line->fk_expedition_line = isset($shipmentLineIds[$line->id]) ? $shipmentLineIds[$line->id] : null;
 				$result = $line->update($user, $notrigger);
 				if ($result < 0) {
 					$error++;
@@ -1385,6 +1605,9 @@ class MasterShipment extends CommonObject
 		}
 
 		$result = $this->setStatusCommon($user, self::STATUS_VALIDATED, $notrigger, 'MASTERSHIPMENT_UNPICKED');
+		if ($result > 0 && isModEnabled('productbatch') && $this->refreshProductBatches($user) < 0) {
+			$result = -1;
+		}
 
 		return $result;
 	}
@@ -1507,6 +1730,7 @@ class MasterShipment extends CommonObject
 		if (is_array($linesChecked) && count($linesChecked) > 0) {
 			// merge lines in database
 			$orderLineId = 0;
+			$productId = 0;
 			$lineToKeepId = 0;
 			$warehouseToKeepId = 0;
 			$batchToKeepId = 0;
@@ -1521,9 +1745,9 @@ class MasterShipment extends CommonObject
 						$warehouseToKeepId = $warehouses[$key];
 						$batchToKeepId = isset($productBatches[$key]) ? $productBatches[$key] : 0;
 					}
-					if (!empty($orderLineId) && $line->fk_commande_line != $orderLineId) {
+					if (!empty($orderLineId) && ($line->fk_commande_line != $orderLineId || $line->fk_product != $productId)) {
 						$error++;
-						$this->errors[] = 'Lines must be from same order line to be merged';
+						$this->errors[] = 'Lines must be from same order line and product to be merged';
 						break;
 					} elseif ($line->id != $lineToKeepId) {
 						$result = $line->delete($user);
@@ -1534,6 +1758,7 @@ class MasterShipment extends CommonObject
 						}
 					} else {
 						$orderLineId = $line->fk_commande_line;
+						$productId = $line->fk_product;
 					}
 				} else {
 					$error++;
@@ -1902,12 +2127,22 @@ class MasterShipment extends CommonObject
 	public function getTotalValue()
 	{
 		$totalValue = 0;
+		$kitLines = array();
+		$orderLines = array();
+		$hasParentLine = array();
 
 		foreach ($this->lines as $line) {
 			/** @var MasterShipmentLine $line */
 			if (!empty($line->fk_commande_line)) {
 				$orderLine = new OrderLine($this->db);
 				$orderLine->fetch($line->fk_commande_line);
+				if ((int) $line->fk_product != (int) $orderLine->fk_product) {
+					// kit childs are valued once per order line, after the loop
+					$orderLines[$orderLine->id] = $orderLine;
+					$kitLines[$orderLine->id][] = $line;
+					continue;
+				}
+				$hasParentLine[$orderLine->id] = true;
 				if ($this->status == MasterShipment::STATUS_CLOSED && isset($line->qty_load)) {
 					$totalValue += ($line->qty_load * $orderLine->subprice);
 				} elseif ($this->status == MasterShipment::STATUS_SHIPMENTONPROCESS && isset($line->qty)) {
@@ -1917,6 +2152,15 @@ class MasterShipment extends CommonObject
 				} elseif ($this->status == MasterShipment::STATUS_DRAFT && isset($line->qty)) {
 					$totalValue += ($line->qty * $orderLine->subprice);
 				}
+			}
+		}
+
+		// kits without parent line
+		foreach ($kitLines as $orderLineId => $lines) {
+			$orderLine = $orderLines[$orderLineId];
+			if (empty($hasParentLine[$orderLineId])) {
+				$qtyfield = $this->status == self::STATUS_CLOSED ? 'qty_load' : 'qty';
+				$totalValue += $this->getKitQtyFromLines($lines, $orderLine->fk_product, $qtyfield) * $orderLine->subprice;
 			}
 		}
 

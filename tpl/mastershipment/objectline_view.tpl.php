@@ -101,6 +101,13 @@ if ($line->fk_product > 0) {
 	print $objectline->showOutputField($objectline->fields['fk_product'], 'fk_product', $line->fk_product);
 	// label
 	print ' - '.$product->label;
+	// child of a kit: show the parent product
+	if ($orderLine->fk_product > 0 && $orderLine->fk_product != $line->fk_product) {
+		$parentProduct = new Product($object->db);
+		if ($parentProduct->fetch($orderLine->fk_product) > 0) {
+			print ' / '.$langs->trans('ForKitProduct').' '.$parentProduct->getNomUrl(1).' - '.dolPrintHTML($parentProduct->label);
+		}
+	}
 } else {
 	if ($orderLine->id > 0) {
 		print $orderLine->desc;

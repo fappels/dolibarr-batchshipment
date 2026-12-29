@@ -183,16 +183,18 @@ class ActionsBatchShipment extends CommonHookActions
 							foreach ($order->lines as $line) {
 								if (!$orderlinesSelected || $line->id == $orderLine->id) {
 									// check if order already in mastershipment and/or shipment
-									$qtyInMaster = 0;
+									$orderLineResults = array();
 									$qtyInMasterLoaded = 0;
 									if (is_array($mastershipmentLines) && count($mastershipmentLines) > 0) {
 										foreach ($mastershipmentLines as $resultLine) {
-											if ($resultLine->fk_commande_line == $line->id) {
-												$qtyInMaster += $resultLine->qty;
+											// lines with a shipment are counted in the shipped quantity of the order
+											if ($resultLine->fk_commande_line == $line->id && empty($resultLine->fk_expedition)) {
+												$orderLineResults[] = $resultLine;
 												$qtyInMasterLoaded += $resultLine->qty_loaded;
 											}
 										}
 									}
+									$qtyInMaster = $mastershipment->getKitQtyFromLines($orderLineResults, $line->fk_product);
 									if ($orderlinesSelected) {
 										$toShipQty = $orderLine->qty - $qtyInMaster - ($order->expeditions[$line->id] + $qtyInMasterLoaded);
 									} else {
@@ -274,16 +276,18 @@ class ActionsBatchShipment extends CommonHookActions
 								foreach ($order->lines as $line) {
 									if (!$orderlinesSelected || $line->id == $orderLine->id) {
 										// check if order already in mastershipment
-										$qtyInMaster = 0;
+										$orderLineResults = array();
 										$qtyInMasterLoaded = 0;
 										if (is_array($mastershipmentLines) && count($mastershipmentLines) > 0) {
 											foreach ($mastershipmentLines as $resultLine) {
-												if ($resultLine->fk_commande_line == $line->id) {
-													$qtyInMaster += $resultLine->qty;
+												// lines with a shipment are counted in the shipped quantity of the order
+												if ($resultLine->fk_commande_line == $line->id && empty($resultLine->fk_expedition)) {
+													$orderLineResults[] = $resultLine;
 													$qtyInMasterLoaded += $resultLine->qty_loaded;
 												}
 											}
 										}
+										$qtyInMaster = $mastershipment->getKitQtyFromLines($orderLineResults, $line->fk_product);
 										if ($orderlinesSelected) {
 											$toShipQty = $orderLine->qty - $qtyInMaster- ($order->expeditions[$line->id] + $qtyInMasterLoaded);
 										} else {
@@ -1085,35 +1089,78 @@ class ActionsBatchShipment extends CommonHookActions
 						$product = new Product($this->db);
 						$stockObject = null;
 						$addLine = true;
+						$productsToAdd = array(); // product id => qty
+						$productsToCheck = array(); // product id => qty, for stock availability
 						if ($objectLine->fk_product > 0) {
 							$product->fetch($objectLine->fk_product);
-							$mastershipmentLine->qty = $qty; // set before addLine to be able to use it in getBestWarehouse and getBestLot
-							$mastershipmentLine->fk_product = $product->id;
-							$stockObject = $mastershipmentLine->getBestWarehouse($product, $qty, $mastershipment->fk_entrepot);
-							if ($stockObject) {
-								if ($stockObject->real < $qty && $mastershipment->stock_mode == 2) {
-									$addLine = false;
-								} elseif ($stockObject->real <= 0 && $mastershipment->stock_mode == 1) {
+							// Before v22 a kit with independent stock is shipped as a normal product
+							$isKit = getDolGlobalInt('PRODUIT_SOUSPRODUITS') && ((int) DOL_VERSION >= 22 || !getDolGlobalString('INDEPENDANT_SUBPRODUCT_STOCK'));
+							if ($isKit && $product->hasFatherOrChild(1) > 0) {
+								// Kit: with parent stock move pick the parent and the childs not moved by the parent, else only the childs
+								// Before v22 core always moves the parent stock and shipment lines have no childs
+								$withParent = (int) DOL_VERSION < 22 || getDolGlobalInt('PRODUIT_SOUSPRODUITS_ALSO_ENABLE_PARENT_STOCK_MOVE');
+								if ($withParent) {
+									$productsToAdd[$product->id] = $qty;
+									$productsToCheck[$product->id] = $qty;
+									foreach ($mastershipment->getKitComponents($product->id, 'notmoved') as $componentId => $component) {
+										$productsToAdd[$componentId] = $qty * $component['qty'];
+										$productsToCheck[$componentId] = $qty * $component['qty'];
+									}
+									// not picked, but their stock is moved with the parent
+									foreach ($mastershipment->getKitComponents($product->id, 'moved') as $componentId => $component) {
+										$productsToCheck[$componentId] = (isset($productsToCheck[$componentId]) ? $productsToCheck[$componentId] : 0) + $qty * $component['qty'];
+									}
+								} else {
+									foreach ($mastershipment->getKitComponents($product->id, 'leaves') as $componentId => $component) {
+										$productsToAdd[$componentId] = $qty * $component['qty'];
+										if ($component['incdec']) {
+											$productsToCheck[$componentId] = $qty * $component['qty'];
+										}
+									}
+								}
+							} else {
+								$productsToAdd[$product->id] = $qty;
+								$productsToCheck[$product->id] = $qty;
+							}
+							// a kit is added completely or not at all
+							foreach ($productsToCheck as $productId => $productQty) {
+								$productToCheck = new Product($this->db);
+								$productToCheck->fetch($productId);
+								if ($productId != $objectLine->fk_product && !$productToCheck->isStockManaged()) {
+									continue;
+								}
+								$mastershipmentLine->qty = $productQty; // set before addLine to be able to use it in getBestWarehouse and getBestLot
+								$mastershipmentLine->fk_product = $productId;
+								$stockObject = $mastershipmentLine->getBestWarehouse($productToCheck, $productQty, $mastershipment->fk_entrepot);
+								if ($stockObject) {
+									if ($stockObject->real < $productQty && $mastershipment->stock_mode == 2) {
+										$addLine = false;
+									} elseif ($stockObject->real <= 0 && $mastershipment->stock_mode == 1) {
+										$addLine = false;
+									}
+								} elseif ($mastershipment->stock_mode > 0) {
 									$addLine = false;
 								}
-							} elseif ($mastershipment->stock_mode > 0) {
-								$addLine = false;
 							}
 						} elseif ($mastershipment->stock_mode > 0) {
 							$addLine = false; // free line also have no stock
+						} else {
+							$productsToAdd[0] = $qty;
 						}
 						if ($addLine) {
-							$result = $mastershipment->addLine(
-								$user,
-								$objectLine->fk_product,
-								$qty,
-								$object->id,
-								$objectLine->id,
-								$objectLine->comment
-							);
-							if ($result < 0) {
-								$this->errors = $mastershipment->errors;
-							} /*elseif ($objectLine->fk_product > 0) {
+							foreach ($productsToAdd as $productId => $productQty) {
+								$result = $mastershipment->addLine(
+									$user,
+									($productId > 0 ? $productId : $objectLine->fk_product),
+									$productQty,
+									$object->id,
+									$objectLine->id,
+									$objectLine->comment
+								);
+								if ($result < 0) {
+									$this->errors = $mastershipment->errors;
+									break;
+								} /*elseif ($objectLine->fk_product > 0) {
 								$mastershipmentLine->fetch($result); // refetch to set stock defaults
 								if ($stockObject) {
 									$mastershipmentLine->fk_entrepot = $stockObject->fk_entrepot;
@@ -1127,6 +1174,7 @@ class ActionsBatchShipment extends CommonHookActions
 									$mastershipmentLine->update($user);
 								}
 							} */
+							}
 						} else {
 							setEventMessages($langs->trans('NotEnoughStockForThisLine', ($objectLine->product_ref ? $objectLine->product_ref : $objectLine->desc)), null, 'warnings');
 						}

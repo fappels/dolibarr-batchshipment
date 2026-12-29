@@ -105,3 +105,6 @@ SetLineCheckBoxes = Set atleast one line checkbox.
 #
 MyWidget = My widget
 MyWidgetDescription = My widget description
+ForKitProduct = for
+KitParentLineMissing = The line of the kit product is missing in the master shipment, add the order line again
+LotNotFoundInWarehouse = The lot/serial picked for product %s is no longer in stock in the warehouse of the line. Undo the line back to draft and select the lot again
